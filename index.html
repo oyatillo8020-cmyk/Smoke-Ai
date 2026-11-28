@@ -59,6 +59,9 @@ textarea::placeholder{color:var(--mut)}
 #send{background:linear-gradient(135deg,var(--ac),var(--ac2));border:0;box-shadow:0 0 16px rgba(139,124,255,.6);font-size:18px}
 #send:disabled{opacity:.5}
 #mic.rec{background:#e5484d;animation:glow 1s infinite}
+body.lite *{animation:none!important;backdrop-filter:none!important;filter:none!important}
+body.lite .fog,body.lite .wisp{display:none}
+body.lite{background:linear-gradient(160deg,#1a1240,#0a0814 60%,#16103a)}
 </style>
 </head>
 <body>
@@ -66,6 +69,7 @@ textarea::placeholder{color:var(--mut)}
 <header>
   <img id="lg" alt="">
   <h1>Smoke AI</h1>
+  <button id="fx" title="Effektlarni yoqish/o'chirish">✨</button>
   <button id="key" title="API kalit">🔑</button>
   <button id="dl" title="Saqlash">⬇</button>
   <button id="clr" title="Tozalash">🗑</button>
@@ -94,6 +98,7 @@ const MODES={
  math:["🧮 Matematika","Masalani bosqichma-bosqich yech va oxirida javobni aniq yoz."],
  img:["🖼 Rasm","Yuborilgan rasmni batafsil tasvirla, undagi matnni o'qi va savollarga javob ber."]
 };
+function saveH(){try{localStorage.setItem("smoke_h",JSON.stringify(hist.slice(-40)))}catch(e){}}
 let mode="chat",hist=[],files=[],busy=false;
 const $=id=>document.getElementById(id),log=$("log");
 $("lg").src=LOGO;$("fav").href=LOGO;
@@ -102,7 +107,7 @@ function getKey(){try{return localStorage.getItem("smoke_key")||""}catch(e){retu
 function askKey(){
  const k=prompt("Google Gemini API kalitingizni kiriting (faqat shu brauzerda saqlanadi):",getKey());
  if(k===null)return false;
- const v=k.trim();try{localStorage.setItem("smoke_key",v)}catch(e){window._k=v}
+ const v=k.replace(/[^\x21-\x7E]/g,"");try{localStorage.setItem("smoke_key",v)}catch(e){window._k=v}
  return !!v;
 }
 function md(t){
@@ -160,12 +165,33 @@ async function send(){
  try{
   const imgData=await Promise.all(blobs.map(b64));
   contents[contents.length-1].parts.push(...imgData.map(i=>({inline_data:{mime_type:i.type,data:i.data}})));
-  const resp=await fetch("https://generativelanguage.googleapis.com/v1beta/models/"+MODEL+":generateContent",{method:"POST",headers:{"x-goog-api-key":getKey(),"content-type":"application/json"},body:JSON.stringify({contents})});
-  const d=await resp.json();
-  if(!resp.ok)throw new Error((d.error&&d.error.message)||"API xatosi");
-  const text=((d.candidates&&d.candidates[0]&&d.candidates[0].content&&d.candidates[0].content.parts)||[]).map(p=>p.text||"").join("\n")||"Javob bo'sh keldi.";
+  if(!navigator.onLine)throw new Error("Internet yo'q. Ulanishni tekshiring.");
+  let resp;
+  for(let a=1;a<=3;a++){
+   try{
+    const ac=new AbortController();const to=setTimeout(()=>ac.abort(),60000);
+    resp=await fetch("https://generativelanguage.googleapis.com/v1beta/models/"+MODEL+":streamGenerateContent?alt=sse",{method:"POST",signal:ac.signal,headers:{"x-goog-api-key":getKey().replace(/[^\x21-\x7E]/g,""),"content-type":"application/json"},body:JSON.stringify({contents})});
+    clearTimeout(to);
+    if(resp.ok||![429,500,503].includes(resp.status)||a===3)break;
+   }catch(e){
+    if(a===3)throw new Error("Internet bilan aloqa uzildi yoki javob kelmadi. Qayta urinib ko'ring.");
+   }
+   out.s.innerHTML='<span class="dots"><b></b><b></b><b></b></span> qayta urinilmoqda...';
+   await new Promise(r=>setTimeout(r,1500*a));
+  }
+  if(!resp.ok){let m="API xatosi";try{const d=await resp.json();m=(d.error&&d.error.message)||m}catch(e){}if(resp.status===429)m="Limit tugadi, biroz kutib qayta urinib ko'ring.";throw new Error(m)}
+  const rd=resp.body.getReader(),dec=new TextDecoder();let buf="",text="";
+  try{while(true){
+   const {done,value}=await rd.read();if(done)break;
+   buf+=dec.decode(value,{stream:true});
+   const lines=buf.split("\n");buf=lines.pop();
+   for(const ln of lines){if(!ln.startsWith("data:"))continue;
+    try{const jj=JSON.parse(ln.slice(5));const ps=(jj.candidates&&jj.candidates[0]&&jj.candidates[0].content&&jj.candidates[0].content.parts)||[];text+=ps.map(pp=>pp.text||"").join("")}catch(e){}}
+   if(text){out.d._t=text;out.s.innerHTML=md(text);log.scrollTop=log.scrollHeight}
+  }}catch(e){if(!text)throw e;text+="\n\n(aloqa uzildi, javob to'liq emas)"}
+  if(!text)text="Javob bo'sh keldi.";
   out.d._t=text;out.s.innerHTML=md(text);
-  hist.push({role:"assistant",content:text});
+  hist.push({role:"assistant",content:text});saveH();
  }catch(e){hist.pop();out.s.textContent="Xatolik: "+(e&&e.message||"qayta urinib ko'ring")}
  busy=false;$("send").disabled=false;log.scrollTop=log.scrollHeight;
 }
@@ -173,7 +199,7 @@ $("send").onclick=send;
 $("in").addEventListener("keydown",e=>{if(e.key==="Enter"&&!e.shiftKey&&!/Mobi|Android/i.test(navigator.userAgent)){e.preventDefault();send()}});
 $("in").addEventListener("input",e=>{e.target.style.height="auto";e.target.style.height=Math.min(e.target.scrollHeight,140)+"px"});
 $("key").onclick=askKey;
-$("clr").onclick=()=>{hist=[];files=[];showFiles();hero("Suhbat tozalandi. Yangidan boshlaymiz.")};
+$("clr").onclick=()=>{hist=[];try{localStorage.removeItem("smoke_h")}catch(e){};files=[];showFiles();hero("Suhbat tozalandi. Yangidan boshlaymiz.")};
 $("dl").onclick=()=>{
  if(!hist.length)return;
  const t=hist.map(m=>(m.role==="user"?"Siz: ":"AI: ")+m.content).join("\n\n");
@@ -190,7 +216,13 @@ if(SR){
 for(let i=0;i<14;i++){const w=document.createElement("div");w.className="wisp";
  w.style.left=Math.random()*100+"vw";w.style.setProperty("--dx",(Math.random()*160-80)+"px");
  w.style.animationDuration=(9+Math.random()*10)+"s";w.style.animationDelay=(-Math.random()*14)+"s";document.body.appendChild(w)}
-renderModes();hero("Savol bering, rasm yuboring, tarjima qiling yoki kod yozdiring.");
+function setLite(v){document.body.classList.toggle("lite",v);try{localStorage.setItem("smoke_lite",v?"1":"")}catch(e){}}
+$("fx").onclick=()=>setLite(!document.body.classList.contains("lite"));
+try{setLite(!!localStorage.getItem("smoke_lite"))}catch(e){}
+try{hist=JSON.parse(localStorage.getItem("smoke_h")||"[]")}catch(e){hist=[]}
+renderModes();
+if(hist.length){hist.forEach(m=>{const x=addMsg(m.role==="user"?"u":"a",m.content);if(m.role!=="user")x.d._t=m.content})}
+else hero("Savol bering, rasm yuboring, tarjima qiling yoki kod yozdiring.");
 </script>
 </body>
 </html>
